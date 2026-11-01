@@ -797,10 +797,10 @@ fn append_quoted_key_value(out: &mut String, key: &str, value: &str) -> Result<(
     let mut first_unwritten = 0;
     let bytes = value.as_bytes();
     for (i, &b) in bytes.iter().enumerate() {
-        // Note that bytes >= 128 are in neither C_QDTEXT nor C_ESCAPABLE, so every allowed byte
-        // is a full UTF-8 code point.
+        // Only uri admits obs-text: it must preserve the request-target's octets.
+        // All escaped bytes remain ASCII, so slices end at UTF-8 boundaries.
         let class = char_classes(b);
-        if (class & C_QDTEXT) != 0 {
+        if (class & C_QDTEXT) != 0 || (key == "uri" && b >= 0x80) {
             // Just advance.
         } else if (class & C_ESCAPABLE) != 0 {
             out.push_str(&value[first_unwritten..i]);
@@ -1491,6 +1491,40 @@ mod runtime_tests {
             assert_eq!(client.nc, u32::MAX);
         }
     }
+    #[test]
+    fn a_digest_uri_keeps_the_request_targets_utf8_octets() {
+        let parsed = crate::parse_challenges(
+            "Digest realm=\"camera\", nonce=\"nonce-1\", algorithm=MD5, qop=\"auth\"",
+        )
+        .unwrap();
+        let mut client = DigestClient::try_from(&parsed[0]).unwrap();
+        let uri = "/x?q=café&raw=+&escape=%2b";
+        let params = PasswordParams {
+            username: "user",
+            password: "p:ass",
+            method: "GET",
+            uri,
+            body: None,
+        };
+        let response = client.respond_inner(&params, "c0ffee").unwrap();
+        assert!(response.authorization.contains(&format!("uri=\"{}\"", uri)));
+        // Independent Python hashlib vectors over the target's UTF-8 bytes.
+        assert!(response
+            .authorization
+            .contains("response=\"b772365ea47d1cec25c686811729f8c1\""));
+        assert_eq!(
+            response.proof.verify(
+                [b"rspauth=\"f3b63219a26ffe5e3eb44f7a2fefb050\", qop=auth, nc=00000001, cnonce=\"c0ffee\"".as_slice()],
+                &[],
+            ),
+            Ok(ServerInfo::Proven { next_nonce: None })
+        );
+        // Other quoted values keep upstream's obs-text refusal, and uri still
+        // refuses control bytes rather than injecting them into a header.
+        assert!(append_quoted_key_value(&mut String::new(), "realm", "café").is_err());
+        assert!(append_quoted_key_value(&mut String::new(), "uri", "/x?\r\n").is_err());
+    }
+
     /// The proof of the MD5 vector above, with or without qop=auth.
     fn md5_proof(qop: Option<Qop>) -> ServerProof {
         let mut challenge = "Digest realm=\"camera\", nonce=\"nonce-1\", algorithm=MD5".to_owned();
