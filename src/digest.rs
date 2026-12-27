@@ -1207,9 +1207,8 @@ pub enum ServerInfo {
     /// The server computed `rspauth`, which only a holder of the password can;
     /// its `nextnonce`, if any, may be adopted.
     Proven { next_nonce: Option<String> },
-    /// The server sent no field, or, without qop, a field without `rspauth`
-    /// (RFC 7616 section 3.5 requires one only with qop). Nothing is proven,
-    /// and a `nextnonce` in it is not to be adopted.
+    /// The server sent no proof, for example only a `nextnonce`. Nothing
+    /// is proven and no nonce from this response may be adopted.
     Unproven,
 }
 impl ServerProof {
@@ -1255,6 +1254,16 @@ impl ServerProof {
             {
                 return Err("duplicate authentication-info parameter".into());
             }
+        }
+        // RFC 7616 section 3.5: the response can carry a nextnonce
+        // without specifying a response qop. Inspect the entire list first.
+        // Any part of a proof still requires the usual checks below.
+        if !fields.is_empty()
+            && ["rspauth", "qop", "nc", "cnonce"]
+                .iter()
+                .all(|name| !fields.contains_key(*name))
+        {
+            return Ok(ServerInfo::Unproven);
         }
         let get = |name: &str| {
             fields
@@ -1600,6 +1609,27 @@ mod runtime_tests {
         );
     }
     #[test]
+    fn a_nonce_without_proof_parameters_is_not_a_partial_proof() {
+        let proof = md5_proof(Some(Qop::Auth));
+        let next = b"nextnonce=\"n2\"".as_slice();
+        assert_eq!(proof.verify([next], &[]), Ok(ServerInfo::Unproven));
+        assert_eq!(
+            proof.verify([next, b"extension=one"], &[]),
+            Ok(ServerInfo::Unproven)
+        );
+        for partial in [
+            "QOP=auth",
+            "nc=00000001",
+            "cnonce=\"c0ffee\"",
+            "RspAuth=\"00\"",
+            "NextNonce=\"duplicate\"",
+        ] {
+            assert!(proof.verify([next, partial.as_bytes()], &[]).is_err());
+        }
+        assert!(proof.verify([b"invalid-token".as_slice()], &[]).is_err());
+    }
+
+    #[test]
     fn without_qop_a_nextnonce_alone_proves_nothing() {
         let proof = md5_proof(None);
         let lines: [&[u8]; 1] = [b"nextnonce=\"n2\""];
@@ -1795,6 +1825,14 @@ mod runtime_tests {
         assert!(session
             .replied(&second.proof, [forged.as_bytes()], &[])
             .is_err());
+        // An unproven nextnonce cannot replace the verified one or reset nc.
+        assert_eq!(
+            session.replied(&third.proof, [b"nextnonce=\"ignored\"".as_slice()], &[]),
+            Ok(ServerInfo::Unproven)
+        );
+        let fourth = session.respond(&session_params(None)).unwrap().unwrap();
+        assert_eq!(param(&fourth.authorization, "nonce"), "n2");
+        assert_eq!(param(&fourth.authorization, "nc"), "00000002");
         // Without qop, a nextnonce alone proves nothing and is not adopted.
         let mut session = DigestSession::new(false);
         session
