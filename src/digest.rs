@@ -85,7 +85,7 @@ impl std::ops::BitAnd<Qop> for QopSet {
 ///     `Proxy-Authentication-Info` header fields described by [RFC 7616 section
 ///     3.5](https://datatracker.ietf.org/doc/html/rfc7616#section-3.5).
 ///     PRs welcome!
-/// *   Uses ASCII credentials unless the challenge explicitly declares UTF-8.
+/// *   Uses UTF-8 as supplied, normalizing credentials to NFC only for an explicit UTF-8 challenge.
 /// *   Supports [RFC 2069](https://datatracker.ietf.org/doc/html/rfc2069) compatibility as in
 ///     [RFC 2617 section 3.2.2.1](https://datatracker.ietf.org/doc/html/rfc2617#section-3.2.2.1),
 ///     even though RFC 7616 drops it. There are still RTSP cameras being sold
@@ -318,9 +318,6 @@ impl DigestClient {
         p: &PasswordParams,
         cnonce: &str,
     ) -> Result<DigestResponse, String> {
-        if !self.utf8 && (!p.username.is_ascii() || !p.password.is_ascii()) {
-            return Err("non-ASCII credentials require an explicit UTF-8 challenge".into());
-        }
         let username = Zeroizing::new(if self.utf8 {
             p.username.nfc().collect::<String>()
         } else {
@@ -1520,6 +1517,48 @@ mod runtime_tests {
             assert_eq!(client.nc, u32::MAX);
         }
     }
+    #[test]
+    fn digest_without_charset_keeps_the_supplied_utf8() {
+        // Independent hashlib vectors. Combining marks distinguish the two policies.
+        for (suffix, encoded, expected) in [
+            (
+                "",
+                "Jose%CC%81",
+                "916d1f916e9762bab3eed57e43bcefdbe30abbeb874d6f804055d1d550ad6c4c",
+            ),
+            (
+                ", charset=UTF-8",
+                "Jos%C3%A9",
+                "ba933141a9d2092e95c5bf1980119cfe8462517fcd7030771b907e937d54f23e",
+            ),
+        ] {
+            let challenge = format!(
+                "Digest realm=\"r\", nonce=\"n\", algorithm=SHA-256, qop=\"auth\"{}",
+                suffix
+            );
+            let parsed = crate::parse_challenges(&challenge).unwrap();
+            let mut client = DigestClient::try_from(&parsed[0]).unwrap();
+            let response = client
+                .respond_inner(
+                    &PasswordParams {
+                        username: "Jose\u{301}",
+                        password: "cafe\u{301}密码",
+                        method: "GET",
+                        uri: "/",
+                        body: None,
+                    },
+                    "c0ffee",
+                )
+                .unwrap();
+            assert_eq!(param(&response.authorization, "response"), expected);
+            assert_eq!(
+                param(&response.authorization, "username*"),
+                format!("UTF-8''{}", encoded)
+            );
+            assert_eq!(client.nonce_count(), 1);
+        }
+    }
+
     #[test]
     fn a_digest_uri_keeps_the_request_targets_utf8_octets() {
         let parsed = crate::parse_challenges(
