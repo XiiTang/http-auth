@@ -833,15 +833,18 @@ impl Algorithm {
     /// Parses a string into a tuple of `Algorithm` and a bool representing
     /// whether the `-sess` suffix is present.
     fn parse(s: &str) -> Result<(Self, bool), String> {
-        Ok(match s {
-            "MD5" => (Algorithm::Md5, false),
-            "MD5-sess" => (Algorithm::Md5, true),
-            "SHA-256" => (Algorithm::Sha256, false),
-            "SHA-256-sess" => (Algorithm::Sha256, true),
-            "SHA-512-256" => (Algorithm::Sha512Trunc256, false),
-            "SHA-512-256-sess" => (Algorithm::Sha512Trunc256, true),
-            _ => return Err(format!("unknown algorithm {:?}", s)),
-        })
+        const ALL: [(&str, Algorithm, bool); 6] = [
+            ("MD5", Algorithm::Md5, false),
+            ("MD5-sess", Algorithm::Md5, true),
+            ("SHA-256", Algorithm::Sha256, false),
+            ("SHA-256-sess", Algorithm::Sha256, true),
+            ("SHA-512-256", Algorithm::Sha512Trunc256, false),
+            ("SHA-512-256-sess", Algorithm::Sha512Trunc256, true),
+        ];
+        ALL.iter()
+            .find(|(name, _, _)| name.eq_ignore_ascii_case(s))
+            .map(|&(_, a, session)| (a, session))
+            .ok_or_else(|| format!("unknown algorithm {:?}", s))
     }
 
     #[inline(never)]
@@ -882,6 +885,23 @@ fn new_random_cnonce() -> String {
 mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
+
+    #[test]
+    fn algorithm_names_ignore_ascii_case_but_keep_the_session_variant() {
+        for (name, algorithm, session) in [
+            ("md5", Algorithm::Md5, false),
+            ("mD5-SESS", Algorithm::Md5, true),
+            ("sha-256", Algorithm::Sha256, false),
+            ("Sha-256-SeSs", Algorithm::Sha256, true),
+            ("sha-512-256", Algorithm::Sha512Trunc256, false),
+            ("SHA-512-256-SESS", Algorithm::Sha512Trunc256, true),
+        ] {
+            assert_eq!(Algorithm::parse(name), Ok((algorithm, session)));
+        }
+        for name in ["sha256", "md5-sess-extra", "sha-512", ""] {
+            assert!(Algorithm::parse(name).is_err());
+        }
+    }
 
     /// Tests the example from [RFC 7616 section 3.9.1: SHA-256 and
     /// MD5](https://datatracker.ietf.org/doc/html/rfc7616#section-3.9.1).

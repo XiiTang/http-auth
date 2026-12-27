@@ -17,6 +17,18 @@ proofs. Its DigestSession also selects challenges for RTSP.
 | A Digest session across requests (RFC 7616 section 3.3) | The media fork uses DigestSession in runtime/rust/src/rtsp/authentication.rs per RTSP connection. HTTP and proxy callers instead use digest_challenge in Boundless src/host/challenge.rs to choose the offer and charset before calling respond_protected. See digest_credentials_follow_the_selected_challenges_charset. In a session, `challenged` adopts the first challenge the client can answer (RFC 7616 section 3.7), passing over an unreadable one and one offering only `auth-int` unless its holder has whole bodies; `respond` answers with `auth` where offered and counts the adopted nonce, so a holder that keeps the session (RTSP, per connection) answers later requests without another 401, as curl and httpx do; `replied` checks the proof and adopts a `nextnonce` only when proven | `a_session_adopts_the_first_challenge_it_can_answer`, `a_session_counts_its_nonce_and_adopts_only_a_proven_next_one` |
 | Preserve obs-text only in Digest `uri` | Upstream v0.1.10 (`4f39f8be586b7cc29c97c0bad27e73aa4534293e`), `src/digest.rs::append_quoted_key_value` (line 545), deliberately refuses bytes >= 0x80: neither `C_QDTEXT` nor `C_ESCAPABLE` accepts them, so it returns `invalid uri value`. RFC 9110 quoted-string permits these obs-text octets. A forwarded request line already carries a kept query's raw UTF-8 octets, and Digest `uri` must equal that target, as curl does. Admit obs-text only for `uri`, preserving the existing `&str` API, exact-byte A2 hashing and server-proof target. Username, realm and every other quoted value keep upstream's rules; URI ASCII escaping and control-byte refusal also stay unchanged. No retry, cancellation, close or timeout path changes; the URI construction error for obs-text alone is removed. | `a_digest_uri_keeps_the_request_targets_utf8_octets` checks exact URI emission, independently generated request and `rspauth` hashes, unchanged realm refusal and URI control-byte refusal; Boundless's strict native forwarding peer verifies request-line and Digest target bytes for ASCII, percent-encoded and raw UTF-8 queries and completes with a verified 200 reply. |
 
+## Digest algorithm spelling
+
+Boundless #3310 uses DigestClient in src/host/challenge.rs for HTTP,
+WebSocket and CONNECT, and DigestSession in the media runtime for RTSP.
+Version 0.1.10 skips a supported challenge if the spelling differs in
+case. Backport only Algorithm::parse from [upstream 7f069f0](https://github.com/scottlamb/http-auth/commit/7f069f046429374903cb24696a2880ea582a26cb).
+The auth-int correction already exists here. Keep canonical responses,
+unknown-name refusal, proof verification and exchange lifetime unchanged.
+algorithm_names_ignore_ascii_case_but_keep_the_session_variant checks
+all six names and unsupported forms. Remove the backport on upgrading
+to a release containing the upstream change.
+
 ```sh
 cargo test --all-features
 ```
